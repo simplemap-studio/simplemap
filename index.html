@@ -1,0 +1,385 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#ffffff">
+<title>SimpleMap</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f7f8fa;color:#263238;overflow:hidden}
+button,input,select,textarea{font:inherit}
+button{cursor:pointer;touch-action:manipulation}
+header{height:64px;background:white;border-bottom:1px solid #ddd;display:flex;align-items:center;gap:8px;padding:10px 14px}
+.logo{font-size:19px;font-weight:750;letter-spacing:-1px}
+select{min-width:0;flex:1;border:1px solid #ddd;border-radius:8px;background:white;padding:9px}
+button{border:1px solid #dce1e7;border-radius:9px;background:white;color:#334155;padding:9px 12px}
+#viewport{position:absolute;top:64px;bottom:66px;left:0;right:0;overflow:hidden;touch-action:none;background-image:radial-gradient(#d8dde4 1px,transparent 1px);background-size:20px 20px}
+#world{position:absolute;left:0;top:0;transform-origin:0 0}
+#lines{position:absolute;overflow:visible;pointer-events:none}
+#nodes{position:absolute;left:0;top:0}
+.node{position:absolute;width:156px;height:56px;background:white;border:1.5px solid #cbd5e1;border-radius:11px;display:flex;align-items:center;box-shadow:0 2px 5px #00000008}
+.node.root{background:#334155;border-color:#334155}
+.node.selected{outline:2px solid #3b82f6;outline-offset:3px}
+.node textarea{width:100%;height:100%;padding:9px 12px;border:0;outline:0;background:transparent;color:inherit;resize:none;text-align:center;font-size:15px;line-height:18px;touch-action:auto}
+.node.root textarea{color:white;font-weight:bold}
+.toggle{position:absolute;right:-29px;top:17px;width:22px;height:22px;border-radius:50%;padding:0;font-size:12px;line-height:20px;background:white;border:1px solid #cbd5e1}
+.quick{position:absolute;right:-29px;top:17px;width:22px;height:22px;padding:0;border-radius:50%;background:#eaf2ff;color:#2563eb}
+footer{position:absolute;bottom:0;left:0;right:0;height:66px;display:flex;align-items:center;justify-content:space-around;background:white;border-top:1px solid #ddd;padding:4px 5px env(safe-area-inset-bottom)}
+footer button{display:flex;flex-direction:column;align-items:center;gap:3px;border:0;padding:6px;min-width:44px;font-size:11px}
+footer button span{font-size:22px;line-height:24px}
+footer button:disabled{opacity:.3}
+#zoom{position:absolute;right:12px;bottom:80px;display:flex;gap:4px;align-items:center;background:white;padding:4px;border:1px solid #ddd;border-radius:10px}
+#zoom button{padding:7px 10px;border:0}
+#percent{font-size:12px;min-width:40px;text-align:center}
+#status{position:absolute;top:76px;left:12px;color:#84909d;font-size:11px;pointer-events:none}
+</style>
+</head>
+<body>
+<header>
+<div class="logo">SimpleMap</div>
+<select id="maps" aria-label="マップ選択"></select>
+<button id="newMap">＋</button>
+<button id="menu">•••</button>
+</header>
+<div id="viewport">
+<div id="world">
+<svg id="lines" xmlns="http://www.w3.org/2000/svg"></svg>
+<div id="nodes"></div>
+</div>
+</div>
+<div id="status">端末に自動保存</div>
+<div id="zoom">
+<button id="minus">−</button>
+<span id="percent">100%</span>
+<button id="plus">＋</button>
+</div>
+<footer>
+<button id="add"><span>＋</span>子を追加</button>
+<button id="sibling"><span>↳</span>兄弟追加</button>
+<button id="up"><span>↑</span>上へ</button>
+<button id="down"><span>↓</span>下へ</button>
+<button id="remove"><span>×</span>削除</button>
+<button id="center"><span>⌂</span>中央</button>
+</footer>
+<script>
+const $=id=>document.getElementById(id);
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,9);
+const key='simplemap-public-v1';
+function node(text=''){
+return {id:uid(),text,collapsed:false,children:[]};
+}
+function makeMap(name){
+return {id:uid(),name,root:node(name)};
+}
+let data;
+try{data=JSON.parse(localStorage.getItem(key));}catch(e){}
+if(!data||!Array.isArray(data.maps)||!data.maps.length){
+const m=makeMap('新しいマップ');
+data={active:m.id,maps:[m]};
+}
+let current=data.maps.find(m=>m.id===data.active)||data.maps[0];
+let selected=current.root.id;
+let scale=1,tx=35,ty=100;
+let positions=new Map();
+const W=156,H=56,DX=230,GAP=24;
+function save(){
+data.active=current.id;
+try{
+localStorage.setItem(key,JSON.stringify(data));
+$('status').textContent='端末に自動保存済み';
+}catch(e){
+$('status').textContent='保存できませんでした';
+}
+}
+function find(id,n=current.root,parent=null){
+if(n.id===id)return {n,parent};
+for(const c of n.children){
+const r=find(id,c,n);
+if(r)return r;
+}
+return null;
+}
+function mapList(){
+$('maps').replaceChildren();
+for(const m of data.maps){
+const o=document.createElement('option');
+o.value=m.id;
+o.textContent=m.name;
+$('maps').append(o);
+}
+$('maps').value=current.id;
+}
+function height(n){
+if(n.collapsed||!n.children.length)return H;
+return Math.max(H,n.children.reduce((s,c)=>s+height(c),0)+GAP*(n.children.length-1));
+}
+function layout(n,depth,top){
+const h=height(n);
+const x=depth*DX;
+const y=top+(h-H)/2;
+positions.set(n.id,{x,y,n});
+if(!n.collapsed&&n.children.length){
+let t=top;
+for(const c of n.children){
+layout(c,depth+1,t);
+t+=height(c)+GAP;
+}
+}
+}
+function transform(){
+$('world').style.transform=`translate(${tx}px,${ty}px) scale(${scale})`;
+$('percent').textContent=Math.round(scale*100)+'%';
+}
+function selectNode(id){
+selected=id;
+document.querySelectorAll('.node').forEach(el=>{
+el.classList.toggle('selected',el.dataset.id===id);
+});
+controls();
+}
+function controls(){
+const r=find(selected);
+const p=r&&r.parent;
+const i=p?p.children.indexOf(r.n):-1;
+$('remove').disabled=!p;
+$('sibling').disabled=!p;
+$('up').disabled=!p||i===0;
+$('down').disabled=!p||i===p.children.length-1;
+}
+function render(focusId=null){
+positions=new Map();
+layout(current.root,0,0);
+$('nodes').replaceChildren();
+$('lines').replaceChildren();
+for(const {x,y,n} of positions.values()){
+if(!n.collapsed){
+for(const c of n.children){
+const q=positions.get(c.id);
+if(!q)continue;
+const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+const x1=x+W,y1=y+H/2,x2=q.x,y2=q.y+H/2;
+const mid=(x1+x2)/2;
+path.setAttribute('d',`M${x1} ${y1} C${mid} ${y1},${mid} ${y2},${x2} ${y2}`);
+path.setAttribute('fill','none');
+path.setAttribute('stroke','#aab8c8');
+path.setAttribute('stroke-width','1.8');
+$('lines').append(path);
+}
+}
+const el=document.createElement('div');
+el.className='node'+(n===current.root?' root':'')+(n.id===selected?' selected':'');
+el.dataset.id=n.id;
+el.style.left=x+'px';
+el.style.top=y+'px';
+const input=document.createElement('textarea');
+input.value=n.text;
+input.placeholder='文字を入力';
+input.setAttribute('aria-label','ノードの文字');
+input.addEventListener('focus',()=>selectNode(n.id));
+input.addEventListener('input',()=>{
+n.text=input.value;
+save();
+});
+el.append(input);
+const b=document.createElement('button');
+b.className=n.children.length?'toggle':'quick';
+b.textContent=n.children.length?(n.collapsed?'▶':'◀'):'+';
+b.setAttribute('aria-label',n.children.length?'折りたたみ・展開':'子を追加');
+b.onclick=e=>{
+e.stopPropagation();
+if(n.children.length){
+n.collapsed=!n.collapsed;
+selected=n.id;
+render();
+save();
+}else{
+selected=n.id;
+addChild();
+}
+};
+el.append(b);
+$('nodes').append(el);
+}
+controls();
+transform();
+if(focusId){
+const el=[...document.querySelectorAll('.node')].find(e=>e.dataset.id===focusId);
+if(el){
+const p=positions.get(focusId);
+const vw=$('viewport').clientWidth;
+const vh=$('viewport').clientHeight;
+if(tx+p.x*scale<10||tx+(p.x+W)*scale>vw-35)
+tx=vw/2-(p.x+W/2)*scale;
+if(ty+p.y*scale<10||ty+(p.y+H)*scale>vh-10)
+ty=vh/2-(p.y+H/2)*scale;
+transform();
+el.querySelector('textarea').focus({preventScroll:true});
+}
+}
+}
+function addChild(){
+const r=find(selected);
+if(!r)return;
+const c=node();
+r.n.children.push(c);
+r.n.collapsed=false;
+selected=c.id;
+save();
+render(c.id);
+}
+function addSibling(){
+const r=find(selected);
+if(!r||!r.parent)return;
+const c=node();
+const i=r.parent.children.indexOf(r.n);
+r.parent.children.splice(i+1,0,c);
+selected=c.id;
+save();
+render(c.id);
+}
+function move(dir){
+const r=find(selected);
+if(!r||!r.parent)return;
+const a=r.parent.children,i=a.indexOf(r.n),j=i+dir;
+if(j<0||j>=a.length)return;
+[a[i],a[j]]=[a[j],a[i]];
+save();
+render();
+}
+function remove(){
+const r=find(selected);
+if(!r||!r.parent)return;
+if(r.n.children.length&&!confirm('この枝と子の項目を削除しますか？'))return;
+r.parent.children=r.parent.children.filter(c=>c.id!==selected);
+selected=r.parent.id;
+save();
+render();
+}
+function center(){
+scale=1;
+const p=positions.get(current.root.id);
+tx=35;
+ty=$('viewport').clientHeight/2-(p?p.y:0)-H/2;
+transform();
+}
+$('add').onclick=addChild;
+$('sibling').onclick=addSibling;
+$('up').onclick=()=>move(-1);
+$('down').onclick=()=>move(1);
+$('remove').onclick=remove;
+$('center').onclick=center;
+$('maps').onchange=()=>{
+current=data.maps.find(m=>m.id===$('maps').value);
+selected=current.root.id;
+save();
+render();
+center();
+};
+$('newMap').onclick=()=>{
+const name=prompt('新しいマップの名前','新しいマップ');
+if(name===null)return;
+current=makeMap(name.trim()||'新しいマップ');
+data.maps.push(current);
+selected=current.root.id;
+mapList();
+save();
+render();
+center();
+};
+$('menu').onclick=()=>{
+const action=prompt('1：名前を変更\n2：マップを削除\n3：バックアップをコピー');
+if(action==='1'){
+const name=prompt('マップの名前',current.name);
+if(name&&name.trim()){
+current.name=name.trim();
+mapList();
+save();
+}
+}else if(action==='2'){
+if(!confirm('このマップを削除しますか？'))return;
+data.maps=data.maps.filter(m=>m.id!==current.id);
+if(!data.maps.length)data.maps.push(makeMap('新しいマップ'));
+current=data.maps[0];
+selected=current.root.id;
+mapList();
+save();
+render();
+center();
+}else if(action==='3'){
+const backup=JSON.stringify(data);
+if(navigator.clipboard){
+navigator.clipboard.writeText(backup).then(
+()=>alert('バックアップをコピーしました'),
+()=>prompt('バックアップをコピーしてください',backup)
+);
+}else{
+prompt('バックアップをコピーしてください',backup);
+}
+}
+};
+function zoomAt(next,x,y){
+next=Math.max(.25,Math.min(2.5,next));
+tx=x-(x-tx)*next/scale;
+ty=y-(y-ty)*next/scale;
+scale=next;
+transform();
+}
+$('plus').onclick=()=>zoomAt(scale*1.2,$('viewport').clientWidth/2,$('viewport').clientHeight/2);
+$('minus').onclick=()=>zoomAt(scale/1.2,$('viewport').clientWidth/2,$('viewport').clientHeight/2);
+const vp=$('viewport');
+const pointers=new Map();
+let pinch=null;
+function pair(){
+const a=[...pointers.values()];
+const p=a[0],q=a[1];
+return {x:(p.x+q.x)/2,y:(p.y+q.y)/2,d:Math.hypot(p.x-q.x,p.y-q.y)};
+}
+vp.addEventListener('pointerdown',e=>{
+if(e.target.closest('.node'))return;
+document.activeElement.blur();
+const r=vp.getBoundingClientRect();
+pointers.set(e.pointerId,{x:e.clientX-r.left,y:e.clientY-r.top});
+vp.setPointerCapture(e.pointerId);
+if(pointers.size===2)pinch=pair();
+});
+vp.addEventListener('pointermove',e=>{
+if(!pointers.has(e.pointerId))return;
+const r=vp.getBoundingClientRect();
+const old=pointers.get(e.pointerId);
+const p={x:e.clientX-r.left,y:e.clientY-r.top};
+pointers.set(e.pointerId,p);
+if(pointers.size===1){
+tx+=p.x-old.x;
+ty+=p.y-old.y;
+transform();
+}else if(pointers.size===2){
+const now=pair();
+if(pinch&&pinch.d>0){
+tx+=now.x-pinch.x;
+ty+=now.y-pinch.y;
+zoomAt(scale*now.d/pinch.d,now.x,now.y);
+}
+pinch=now;
+}
+});
+function endPointer(e){
+pointers.delete(e.pointerId);
+pinch=pointers.size===2?pair():null;
+}
+vp.addEventListener('pointerup',endPointer);
+vp.addEventListener('pointercancel',endPointer);
+vp.addEventListener('wheel',e=>{
+e.preventDefault();
+const r=vp.getBoundingClientRect();
+zoomAt(scale*Math.exp(-e.deltaY*.002),e.clientX-r.left,e.clientY-r.top);
+},{passive:false});
+mapList();
+render();
+center();
+save();
+</script>
+</body>
+</html>
